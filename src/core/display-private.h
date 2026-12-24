@@ -96,6 +96,14 @@ struct _MetaDisplay
 
   MetaX11Display *x11_display;
 
+  /* why: --foreign-wm (PoC-1): EWMH view of the windows marco manages.
+   * Filled from _NET_CLIENT_LIST(_STACKING) / _NET_ACTIVE_WINDOW by
+   * meta_display_foreign_sync() and refreshed from events.c. */
+  GList *foreign_windows;
+  MetaForeignWindow *foreign_active_window;
+  int foreign_current_workspace;
+  int foreign_n_workspaces;
+
   int clutter_event_filter;
 
   /* Our best guess as to the "currently" focused window (that is, the
@@ -239,6 +247,16 @@ struct _MetaDisplayClass
 {
   GObjectClass parent_class;
 };
+
+void meta_display_foreign_sync              (MetaDisplay *display);
+void meta_display_foreign_sync_windows      (MetaDisplay *display);
+void meta_display_foreign_sync_active       (MetaDisplay *display);
+void meta_display_foreign_sync_workspaces   (MetaDisplay *display);
+void meta_display_foreign_handle_property   (MetaDisplay *display,
+                                             Window       xwindow,
+                                             Atom         atom);
+void meta_display_foreign_handle_destroy    (MetaDisplay *display,
+                                             Window       xwindow);
 
 #define XSERVER_TIME_IS_BEFORE_ASSUMING_REAL_TIMESTAMPS(time1, time2) \
   ( (( (time1) < (time2) ) && ( (time2) - (time1) < ((guint32)-1)/2 )) ||     \

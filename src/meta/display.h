@@ -373,6 +373,35 @@ gboolean meta_display_get_desklets_above (MetaDisplay *display);
 META_EXPORT
 void meta_display_push_tile (MetaDisplay *display, MetaWindow *window, MetaMotionDirection direction);
 
+/**
+ * meta_display_get_foreign_windows:
+ * @display: a #MetaDisplay
+ *
+ * --foreign-wm (PoC-1): EWMH view of another WM's windows. Empty in a
+ * normal session. See meta/meta-foreign-window.h.
+ *
+ * Returns: (transfer container) (element-type MetaForeignWindow): the
+ *   other WM's windows, bottom to top
+ */
+META_EXPORT
+GList * meta_display_get_foreign_windows (MetaDisplay *display);
+
+/**
+ * meta_display_get_foreign_active_window:
+ * @display: a #MetaDisplay
+ *
+ * Returns: (transfer none) (nullable): the focused window of the other WM,
+ *   or %NULL in a normal session
+ */
+META_EXPORT
+MetaForeignWindow * meta_display_get_foreign_active_window (MetaDisplay *display);
+
+META_EXPORT
+int meta_display_get_foreign_current_workspace (MetaDisplay *display);
+
+META_EXPORT
+int meta_display_get_foreign_n_workspaces (MetaDisplay *display);
+
 #endif
 
 

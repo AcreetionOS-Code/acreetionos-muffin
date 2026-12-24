@@ -425,6 +425,7 @@ muffin_sources = [
   'x11/session.h',
   'x11/window-props.c',
   'x11/window-props.h',
+  'x11/meta-foreign-window-x11.c',
   'x11/window-x11.c',
   'x11/window-x11.h',
   'x11/window-x11-private.h',

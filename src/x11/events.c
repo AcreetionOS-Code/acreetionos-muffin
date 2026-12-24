@@ -1220,19 +1220,38 @@ handle_other_xevent (MetaX11Display *x11_display,
 {
   MetaDisplay *display = x11_display->display;
   MetaWorkspaceManager *workspace_manager = display->workspace_manager;
-
-  /* why: --foreign-wm: everything below is MetaWindow bookkeeping (MapNotify
-   * and MapRequest even create MetaWindows for unknown windows). Another WM
-   * owns the windows in this mode, so none of it applies. PoC-1 will watch
-   * the EWMH root properties (_NET_ACTIVE_WINDOW, _NET_CLIENT_LIST) here
-   * instead. Returning FALSE lets GTK see the event as before. */
-  if (meta_is_foreign_wm ())
-    return FALSE;
   Window modified;
   MetaWindow *window;
   MetaWindow *property_for_window;
   gboolean frame_was_receiver;
   gboolean bypass_gtk = FALSE;
+
+  /* why: --foreign-wm: everything below is MetaWindow bookkeeping (MapNotify
+   * and MapRequest even create MetaWindows for unknown windows). Another WM
+   * owns the windows in this mode, so none of it applies. What we do watch is
+   * EWMH: root properties (_NET_CLIENT_LIST(_STACKING), _NET_ACTIVE_WINDOW,
+   * _NET_CURRENT_DESKTOP, _NET_NUMBER_OF_DESKTOPS) and property/destroy
+   * events from the windows MetaForeignWindow selects on. Returning FALSE
+   * lets GTK see the event as before. */
+  if (meta_is_foreign_wm ())
+    {
+      switch (event->type)
+        {
+        case PropertyNotify:
+          meta_display_foreign_handle_property (display,
+                                                event->xproperty.window,
+                                                event->xproperty.atom);
+          break;
+        case DestroyNotify:
+          meta_display_foreign_handle_destroy (display,
+                                               event->xdestroywindow.window);
+          break;
+        default:
+          break;
+        }
+
+      return FALSE;
+    }
 
   modified = event_get_modified_window (x11_display, event);
   window = modified != None ? meta_x11_display_lookup_x_window (x11_display, modified) : NULL;
