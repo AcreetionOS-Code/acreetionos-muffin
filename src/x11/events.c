@@ -1220,6 +1220,14 @@ handle_other_xevent (MetaX11Display *x11_display,
 {
   MetaDisplay *display = x11_display->display;
   MetaWorkspaceManager *workspace_manager = display->workspace_manager;
+
+  /* why: --foreign-wm: everything below is MetaWindow bookkeeping (MapNotify
+   * and MapRequest even create MetaWindows for unknown windows). Another WM
+   * owns the windows in this mode, so none of it applies. PoC-1 will watch
+   * the EWMH root properties (_NET_ACTIVE_WINDOW, _NET_CLIENT_LIST) here
+   * instead. Returning FALSE lets GTK see the event as before. */
+  if (meta_is_foreign_wm ())
+    return FALSE;
   Window modified;
   MetaWindow *window;
   MetaWindow *property_for_window;

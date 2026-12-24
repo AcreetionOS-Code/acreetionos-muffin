@@ -182,6 +182,7 @@ static gboolean  opt_no_x11;
 static gboolean  opt_display_server;
 #endif
 static gboolean  opt_x11;
+static gboolean  opt_foreign_wm;
 
 static GOptionEntry meta_options[] = {
   {
@@ -250,6 +251,15 @@ static GOptionEntry meta_options[] = {
     "x11", 0, 0, G_OPTION_ARG_NONE,
     &opt_x11,
     N_("Run with X11 backend")
+  },
+  {
+    /* why: PoC-0 of "marco as Cinnamon's compositor". In this mode muffin
+     * runs the Clutter shell over another window manager instead of being
+     * the WM + compositor: see doc/marco-compositor-scoping.md. X11 only. */
+    "foreign-wm", 0, 0, G_OPTION_ARG_NONE,
+    &opt_foreign_wm,
+    N_("Run the shell over another window manager (no WM, no compositing)"),
+    NULL
   },
   {NULL}
 };
@@ -449,7 +459,9 @@ calculate_compositor_configuration (MetaCompositorType *compositor_type,
                                     GType              *backend_gtype)
 {
 #ifdef HAVE_WAYLAND
-  gboolean run_as_wayland_compositor = opt_wayland && !opt_x11;
+  /* why: --foreign-wm is an X11-only mode (marco is an X11 WM); never let
+   * the session type or --wayland take it down the Wayland path. */
+  gboolean run_as_wayland_compositor = opt_wayland && !opt_x11 && !opt_foreign_wm;
 
 #ifdef HAVE_NATIVE_BACKEND
   if ((opt_wayland || opt_nested || opt_display_server) && opt_x11)
@@ -468,7 +480,7 @@ calculate_compositor_configuration (MetaCompositorType *compositor_type,
       meta_exit (META_EXIT_ERROR);
     }
 
-  if (!run_as_wayland_compositor && !opt_x11)
+  if (!run_as_wayland_compositor && !opt_x11 && !opt_foreign_wm)
     run_as_wayland_compositor = check_for_wayland_session_type ();
 #endif /* HAVE_NATIVE_BACKEND */
 
@@ -610,6 +622,15 @@ meta_init (void)
 
   if (opt_replace_wm)
     meta_set_replace_current_wm (TRUE);
+
+  if (opt_foreign_wm)
+    {
+      /* why: --replace and --foreign-wm contradict each other: one takes the
+       * WM slot from the current WM, the other leaves it alone. */
+      if (opt_replace_wm)
+        meta_warning ("--foreign-wm ignores --replace; the running window manager stays\n");
+      meta_set_is_foreign_wm (TRUE);
+    }
 
   if (opt_save_file && opt_client_id)
     meta_fatal ("Can't specify both SM save file and SM client id\n");

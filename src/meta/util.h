@@ -42,6 +42,9 @@ META_EXPORT
 gboolean meta_is_wayland_compositor (void);
 
 META_EXPORT
+gboolean meta_is_foreign_wm (void);
+
+META_EXPORT
 gboolean meta_im_mode_is_fcitx (void);
 
 META_EXPORT

@@ -613,6 +613,12 @@ meta_compositor_redirect_x11_windows (MetaCompositor *compositor)
     meta_compositor_get_instance_private (compositor);
   MetaDisplay *display = priv->display;
 
+  /* why: --foreign-wm: XCompositeRedirectSubwindows(Manual) is the compositing
+   * manager's job; doing it here steals the redirection from marco and stops
+   * marco from painting its windows. */
+  if (meta_is_foreign_wm ())
+    return;
+
   if (display->x11_display)
     redirect_windows (display->x11_display);
 }

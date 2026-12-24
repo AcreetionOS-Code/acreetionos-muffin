@@ -709,8 +709,13 @@ meta_display_init_x11_display (MetaDisplay  *display,
   if (!display->display_opening)
     {
       g_signal_emit (display, display_signals[X11_DISPLAY_OPENED], 0);
-      meta_display_manage_all_xwindows (display);
-      meta_compositor_redirect_x11_windows (display->compositor);
+      /* why: --foreign-wm: marco manages the existing windows; managing
+       * them here would mean two WMs fighting over every window. */
+      if (!meta_is_foreign_wm ())
+        {
+          meta_display_manage_all_xwindows (display);
+          meta_compositor_redirect_x11_windows (display->compositor);
+        }
     }
 
   return TRUE;
@@ -978,22 +983,28 @@ meta_display_open (void)
   /* We know that if muffin is running as a Wayland compositor,
    * we start out with no windows.
    */
-  if (!meta_is_wayland_compositor ())
+  /* why: --foreign-wm: no window model yet (PoC-0) - marco owns the windows
+   * and the input focus. meta_display_unset_input_focus() would call
+   * XSetInputFocus(None) and take focus away from whatever marco focused. */
+  if (!meta_is_wayland_compositor () && !meta_is_foreign_wm ())
     meta_display_manage_all_xwindows (display);
 
-  if (old_active_xwindow != None)
+  if (!meta_is_foreign_wm ())
     {
-      MetaWindow *old_active_window;
-      old_active_window = meta_x11_display_lookup_x_window (display->x11_display,
-                                                            old_active_xwindow);
-      if (old_active_window)
-        meta_window_focus (old_active_window, timestamp);
+      if (old_active_xwindow != None)
+        {
+          MetaWindow *old_active_window;
+          old_active_window = meta_x11_display_lookup_x_window (display->x11_display,
+                                                                old_active_xwindow);
+          if (old_active_window)
+            meta_window_focus (old_active_window, timestamp);
+          else
+            meta_display_unset_input_focus (display, timestamp);
+        }
       else
-        meta_display_unset_input_focus (display, timestamp);
-    }
-  else
-    {
-      meta_display_unset_input_focus (display, timestamp);
+        {
+          meta_display_unset_input_focus (display, timestamp);
+        }
     }
 
   meta_idle_monitor_init_dbus ();
