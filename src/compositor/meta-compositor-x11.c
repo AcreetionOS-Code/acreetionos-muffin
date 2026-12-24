@@ -190,6 +190,16 @@ meta_compositor_x11_manage (MetaCompositor  *compositor,
 
   determine_server_clock_source (compositor_x11);
 
+  if (meta_is_foreign_wm ())
+    {
+      /* why: --foreign-wm: marco is the compositing manager. We must not take
+       * _NET_WM_CM_Sx (see meta_x11_display_set_cm_selection), not reparent
+       * our stage into the composite overlay window and not redirect the
+       * client windows. The Clutter stage keeps its own window and Cinnamon
+       * shapes its input region (meta_x11_display_set_stage_input_region). */
+      return TRUE;
+    }
+
   meta_x11_display_set_cm_selection (display->x11_display);
 
   compositor_x11->output = display->x11_display->composite_overlay_window;
@@ -240,6 +250,12 @@ meta_compositor_x11_unmanage (MetaCompositor *compositor)
   MetaX11Display *x11_display = display->x11_display;
   Display *xdisplay = x11_display->xdisplay;
   Window xroot = x11_display->xroot;
+
+  /* why: --foreign-wm never redirected the subwindows (marco did); calling
+   * XCompositeUnredirectSubwindows here on shutdown would turn marco's
+   * compositing off underneath it. */
+  if (meta_is_foreign_wm ())
+    return;
 
   /*
    * This is the most important part of cleanup - we have to do this before

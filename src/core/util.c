@@ -55,6 +55,12 @@ static gboolean is_debugging = FALSE;
 static gboolean replace_current = FALSE;
 static int no_prefix = 0;
 static gboolean is_wayland_compositor = FALSE;
+/* why: --foreign-wm. The shell (Cinnamon) runs as a Clutter overlay over
+ * another window manager (marco) which keeps the WM and compositing roles;
+ * muffin must not take WM_S0, _NET_WM_CM_Sx, SubstructureRedirect or manage
+ * any MetaWindow itself. One global flag, checked at the few points where
+ * muffin would otherwise claim those roles. */
+static gboolean is_foreign_wm = FALSE;
 
 #ifdef WITH_VERBOSE_MODE
 static FILE* logfile = NULL;
@@ -204,6 +210,18 @@ void
 meta_set_is_wayland_compositor (gboolean value)
 {
   is_wayland_compositor = value;
+}
+
+gboolean
+meta_is_foreign_wm (void)
+{
+  return is_foreign_wm;
+}
+
+void
+meta_set_is_foreign_wm (gboolean value)
+{
+  is_foreign_wm = value;
 }
 
 char *

@@ -356,6 +356,32 @@ meta_stage_x11_realize (ClutterStageWindow *stage_window)
 
   stage_x11->xwin = cogl_x11_onscreen_get_window_xid (stage_x11->onscreen);
 
+  if (meta_is_foreign_wm ())
+    {
+      /* why: --foreign-wm (PoC-0): the stage is not a client window marco
+       * should manage, frame or focus - it is a full-screen overlay on top of
+       * marco's desktop. override-redirect takes it out of marco's hands;
+       * resizing to the full screen makes the shell cover the monitor; its
+       * input region is still shaped to the chrome by Cinnamon
+       * (meta_x11_display_set_stage_input_region), so clicks fall through to
+       * marco's windows. */
+      XSetWindowAttributes attrs;
+      int screen_w, screen_h;
+
+      /* why Xlib and not the monitor manager: the stage spans the whole X
+       * screen, and on a bare X server (Xvfb in tests) the monitor manager
+       * can report a 0x0 screen - XMoveResizeWindow(width=0) is a BadValue. */
+      screen_w = DisplayWidth (xdisplay, DefaultScreen (xdisplay));
+      screen_h = DisplayHeight (xdisplay, DefaultScreen (xdisplay));
+
+      attrs.override_redirect = True;
+      XChangeWindowAttributes (xdisplay, stage_x11->xwin, CWOverrideRedirect, &attrs);
+
+      XMoveResizeWindow (xdisplay, stage_x11->xwin, 0, 0, screen_w, screen_h);
+      stage_x11->xwin_width = screen_w;
+      stage_x11->xwin_height = screen_h;
+    }
+
   if (clutter_stages_by_xid == NULL)
     clutter_stages_by_xid = g_hash_table_new (NULL, NULL);
 

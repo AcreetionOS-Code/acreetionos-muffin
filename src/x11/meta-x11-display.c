@@ -534,6 +534,12 @@ set_desktop_geometry_hint (MetaX11Display *x11_display)
   unsigned long data[2];
   int monitor_width, monitor_height;
 
+  /* why: _NET_DESKTOP_GEOMETRY and the other EWMH root hints below belong
+   * to the WM that owns the screen (marco). Writing them would be two WMs
+   * fighting over the same root properties. */
+  if (meta_is_foreign_wm ())
+    return;
+
   if (x11_display->display->closing > 0)
     return;
 
@@ -568,6 +574,9 @@ set_desktop_viewport_hint (MetaX11Display *x11_display)
 {
   unsigned long data[2];
 
+  if (meta_is_foreign_wm ())
+    return;
+
   if (x11_display->display->closing > 0)
     return;
 
@@ -593,6 +602,9 @@ set_wm_check_hint (MetaX11Display *x11_display)
 {
   unsigned long data[1];
 
+  if (meta_is_foreign_wm ())
+    return Success;
+
   g_return_val_if_fail (x11_display->leader_window != None, 0);
 
   data[0] = x11_display->leader_window;
@@ -617,6 +629,9 @@ unset_wm_check_hint (MetaX11Display *x11_display)
 static int
 set_supported_hint (MetaX11Display *x11_display)
 {
+  if (meta_is_foreign_wm ())
+    return Success;
+
   Atom atoms[] = {
 #define EWMH_ATOMS_ONLY
 #define item(x)  x11_display->atom_##x,
@@ -643,6 +658,9 @@ set_supported_hint (MetaX11Display *x11_display)
 static int
 set_wm_icon_size_hint (MetaX11Display *x11_display)
 {
+  if (meta_is_foreign_wm ())
+    return Success;
+
 #define N_VALS 6
   gulong vals[N_VALS];
 
@@ -822,8 +840,17 @@ init_event_masks (MetaX11Display *x11_display)
     }
   XISelectEvents (x11_display->xdisplay, x11_display->xroot, &mask, 1);
 
-  event_mask = (SubstructureRedirectMask | SubstructureNotifyMask |
-                StructureNotifyMask | ColormapChangeMask | PropertyChangeMask);
+  /* why: --foreign-wm leaves every window-management role to the running WM
+   * (marco). SubstructureRedirect is what makes us the WM and deselects marco;
+   * SubstructureNotify would feed CreateNotify/MapNotify into the stack tracker
+   * and the MetaWindow creation path, i.e. start managing marco's windows.
+   * With both off this display only watches root properties (PoC-0 has no
+   * window model yet). */
+  if (meta_is_foreign_wm ())
+    event_mask = StructureNotifyMask | PropertyChangeMask;
+  else
+    event_mask = (SubstructureRedirectMask | SubstructureNotifyMask |
+                  StructureNotifyMask | ColormapChangeMask | PropertyChangeMask);
   XSelectInput (x11_display->xdisplay, x11_display->xroot, event_mask);
 }
 
@@ -832,6 +859,9 @@ set_active_workspace_hint (MetaWorkspaceManager *workspace_manager,
                            MetaX11Display       *x11_display)
 {
   unsigned long data[1];
+
+  if (meta_is_foreign_wm ())
+    return;
 
   /* this is because we destroy the spaces in order,
    * so we always end up setting a current desktop of
@@ -863,6 +893,9 @@ set_number_of_spaces_hint (MetaWorkspaceManager *workspace_manager,
   MetaX11Display *x11_display = user_data;
   unsigned long data[1];
 
+  if (meta_is_foreign_wm ())
+    return;
+
   if (x11_display->display->closing > 0)
     return;
 
@@ -885,6 +918,9 @@ set_showing_desktop_hint (MetaWorkspaceManager *workspace_manager,
 {
   unsigned long data[1];
 
+  if (meta_is_foreign_wm ())
+    return;
+
   data[0] = workspace_manager->active_workspace->showing_desktop ? 1 : 0;
 
   meta_x11_error_trap_push (x11_display);
@@ -900,6 +936,10 @@ static void
 set_workspace_names (MetaX11Display *x11_display)
 {
   MetaWorkspaceManager *workspace_manager;
+
+  if (meta_is_foreign_wm ())
+    return;
+
   GString *flattened;
   int i;
   int n_spaces;
@@ -942,6 +982,10 @@ set_workspace_work_area_hint (MetaWorkspace  *workspace,
                               MetaX11Display *x11_display)
 {
   MetaMonitorManager *monitor_manager;
+
+  if (meta_is_foreign_wm ())
+    return;
+
   GList *logical_monitors;
   GList *l;
   int scale;
@@ -996,6 +1040,10 @@ set_work_area_hint (MetaDisplay    *display,
                     MetaX11Display *x11_display)
 {
   MetaWorkspaceManager *workspace_manager = display->workspace_manager;
+
+  if (meta_is_foreign_wm ())
+    return;
+
   int num_workspaces;
   GList *l;
   unsigned long *data, *tmp;
@@ -1371,21 +1419,32 @@ meta_x11_display_new (MetaDisplay *display, GError **error)
   snprintf (buf, sizeof (buf), "WM_S%d", number);
 
   wm_sn_atom = XInternAtom (xdisplay, buf, False);
-  new_wm_sn_owner = take_manager_selection (x11_display, xroot, wm_sn_atom, timestamp, replace_current_wm);
-  if (new_wm_sn_owner == None)
+  if (meta_is_foreign_wm ())
     {
-      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                   "Failed to acquire window manager ownership");
-
-      g_object_run_dispose (G_OBJECT (x11_display));
-      g_clear_object (&x11_display);
-
-      return NULL;
+      /* why: WM_S0 belongs to marco. Taking it (even with --replace) is what
+       * killed marco in the scratch-display test before this mode existed. */
+      x11_display->wm_sn_selection_window = None;
+      x11_display->wm_sn_atom = wm_sn_atom;
+      x11_display->wm_sn_timestamp = timestamp;
     }
+  else
+    {
+      new_wm_sn_owner = take_manager_selection (x11_display, xroot, wm_sn_atom, timestamp, replace_current_wm);
+      if (new_wm_sn_owner == None)
+        {
+          g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                       "Failed to acquire window manager ownership");
 
-  x11_display->wm_sn_selection_window = new_wm_sn_owner;
-  x11_display->wm_sn_atom = wm_sn_atom;
-  x11_display->wm_sn_timestamp = timestamp;
+          g_object_run_dispose (G_OBJECT (x11_display));
+          g_clear_object (&x11_display);
+
+          return NULL;
+        }
+
+      x11_display->wm_sn_selection_window = new_wm_sn_owner;
+      x11_display->wm_sn_atom = wm_sn_atom;
+      x11_display->wm_sn_timestamp = timestamp;
+    }
 
   init_event_masks (x11_display);
 
@@ -1393,8 +1452,9 @@ meta_x11_display_new (MetaDisplay *display, GError **error)
   XFixesSelectCursorInput (xdisplay, xroot, XFixesDisplayCursorNotifyMask);
 
   /* If we're a Wayland compositor, then we don't grab the COW, since it
-   * will map it. */
-  if (!meta_is_wayland_compositor ())
+   * will map it. In --foreign-wm mode marco is the compositing manager and
+   * the composite overlay window is not ours to use either. */
+  if (!meta_is_wayland_compositor () && !meta_is_foreign_wm ())
     x11_display->composite_overlay_window = XCompositeGetOverlayWindow (xdisplay, xroot);
 
   /* Now that we've gotten taken a reference count on the COW, we
@@ -1426,7 +1486,12 @@ meta_x11_display_new (MetaDisplay *display, GError **error)
   x11_display->x11_stack = meta_x11_stack_new (x11_display);
 
   x11_display->keys_grabbed = FALSE;
-  meta_x11_display_grab_keys (x11_display);
+  /* why: in foreign mode marco keeps the keymap; grabbing muffin's
+   * gsettings keybindings here would take keys out of marco's hands. The
+   * Cinnamon shell adds its own keybindings through the JS keybinding manager
+   * later, which still works. */
+  if (!meta_is_foreign_wm ())
+    meta_x11_display_grab_keys (x11_display);
 
   meta_x11_display_update_workspace_layout (x11_display);
 
@@ -1480,7 +1545,10 @@ meta_x11_display_new (MetaDisplay *display, GError **error)
   meta_x11_startup_notification_init (x11_display);
   meta_x11_selection_init (x11_display);
 
-  if (!meta_is_wayland_compositor ())
+  /* why: meta_dnd_init_xdnd sets XdndProxy on the composite overlay window,
+   * which is None in --foreign-wm mode (marco is the compositing manager) -
+   * XChangeProperty on window 0 is a BadWindow. No COW, no XdndProxy. */
+  if (!meta_is_wayland_compositor () && !meta_is_foreign_wm ())
     meta_dnd_init_xdnd (x11_display);
 
   return x11_display;
@@ -1854,6 +1922,14 @@ create_guard_window (MetaX11Display *x11_display)
 void
 meta_x11_display_create_guard_window (MetaX11Display *x11_display)
 {
+  if (meta_is_foreign_wm ())
+    {
+      /* why: the guard window is a full-screen InputOnly override-redirect
+       * window. Created after marco's windows exist it stacks above them and
+       * eats every click meant for a client window. */
+      return;
+    }
+
   if (x11_display->guard_window == None)
     x11_display->guard_window = create_guard_window (x11_display);
 }
@@ -1905,6 +1981,12 @@ meta_x11_display_set_cm_selection (MetaX11Display *x11_display)
   char selection[32];
   Atom a;
   guint32 timestamp;
+
+  /* why: _NET_WM_CM_S<n> is marco's when we are a shell on top of it; taking
+   * it (should_replace=TRUE below) sends marco a SelectionClear and turns its
+   * compositing off. */
+  if (meta_is_foreign_wm ())
+    return;
 
   timestamp = meta_x11_display_get_current_time_roundtrip (x11_display);
   g_snprintf (selection, sizeof (selection), "_NET_WM_CM_S%d",
@@ -2267,6 +2349,10 @@ void
 meta_x11_display_update_workspace_layout (MetaX11Display *x11_display)
 {
   MetaWorkspaceManager *workspace_manager = x11_display->display->workspace_manager;
+
+  if (meta_is_foreign_wm ())
+    return;
+
   gboolean vertical_layout = FALSE;
   int n_rows = -1;
   int n_columns = 1;
@@ -2426,9 +2512,11 @@ meta_x11_display_set_stage_input_region (MetaX11Display *x11_display,
    */
   meta_display_add_ignored_crossing_serial (x11_display->display,
                                             XNextRequest (xdisplay));
-  XFixesSetWindowShapeRegion (xdisplay,
-                              x11_display->composite_overlay_window,
-                              ShapeInput, 0, 0, region);
+  /* why: with no COW (--foreign-wm) only the stage window is shaped. */
+  if (x11_display->composite_overlay_window != None)
+    XFixesSetWindowShapeRegion (xdisplay,
+                                x11_display->composite_overlay_window,
+                                ShapeInput, 0, 0, region);
 }
 
 void
