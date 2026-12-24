@@ -12,6 +12,7 @@ muffin_public_headers = [
   'meta-close-dialog.h',
   'meta-cursor-tracker.h',
   'meta-dnd.h',
+  'meta-foreign-window.h',
   'meta-idle-monitor.h',
   'meta-inhibit-shortcuts-dialog.h',
   'meta-launch-context.h',

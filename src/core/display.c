@@ -70,6 +70,7 @@
 #include "core/window-private.h"
 #include "core/workspace-private.h"
 #include "meta/compositor-muffin.h"
+#include "meta/meta-foreign-window.h"
 #include "meta/compositor.h"
 #include "meta/main.h"
 #include "meta/meta-backend.h"
@@ -167,6 +168,9 @@ enum
   INIT_XSERVER,
   ZOOM_SCROLL_IN,
   ZOOM_SCROLL_OUT,
+  FOREIGN_WINDOWS_CHANGED,
+  FOREIGN_ACTIVE_WINDOW_CHANGED,
+  FOREIGN_CURRENT_WORKSPACE_CHANGED,
   LAST_SIGNAL
 };
 
@@ -257,6 +261,30 @@ meta_display_class_init (MetaDisplayClass *klass)
 
   display_signals[X11_DISPLAY_OPENED] =
     g_signal_new ("x11-display-opened",
+                  G_TYPE_FROM_CLASS (klass),
+                  G_SIGNAL_RUN_LAST,
+                  0,
+                  NULL, NULL, NULL,
+                  G_TYPE_NONE, 0);
+
+  display_signals[FOREIGN_WINDOWS_CHANGED] =
+    g_signal_new ("foreign-windows-changed",
+                  G_TYPE_FROM_CLASS (klass),
+                  G_SIGNAL_RUN_LAST,
+                  0,
+                  NULL, NULL, NULL,
+                  G_TYPE_NONE, 0);
+
+  display_signals[FOREIGN_ACTIVE_WINDOW_CHANGED] =
+    g_signal_new ("foreign-active-window-changed",
+                  G_TYPE_FROM_CLASS (klass),
+                  G_SIGNAL_RUN_LAST,
+                  0,
+                  NULL, NULL, NULL,
+                  G_TYPE_NONE, 0);
+
+  display_signals[FOREIGN_CURRENT_WORKSPACE_CHANGED] =
+    g_signal_new ("foreign-current-workspace-changed",
                   G_TYPE_FROM_CLASS (klass),
                   G_SIGNAL_RUN_LAST,
                   0,
@@ -867,6 +895,10 @@ meta_display_open (void)
   display->focus_window = NULL;
   display->workspace_manager = NULL;
   display->x11_display = NULL;
+  display->foreign_windows = NULL;
+  display->foreign_active_window = NULL;
+  display->foreign_current_workspace = 0;
+  display->foreign_n_workspaces = 1;
 
   display->current_cursor = -1; /* invalid/unset */
   display->tile_preview_timeout_id = 0;
@@ -974,6 +1006,11 @@ meta_display_open (void)
       meta_x11_display_restore_active_workspace (display->x11_display);
       meta_x11_display_create_guard_window (display->x11_display);
     }
+
+  /* why: --foreign-wm: read marco's current windows/active window/workspace
+   * once the X display is up (everything after this is event-driven). */
+  if (meta_is_foreign_wm ())
+    meta_display_foreign_sync (display);
 
   /* Set up touch support */
   display->gesture_tracker = meta_gesture_tracker_new ();
@@ -1182,6 +1219,10 @@ meta_display_close (MetaDisplay *display,
   g_hash_table_destroy (display->stamps);
 
   meta_display_shutdown_keys (display);
+
+  g_list_free_full (display->foreign_windows, g_object_unref);
+  display->foreign_windows = NULL;
+  g_clear_object (&display->foreign_active_window);
 
   g_clear_object (&display->bell);
   g_clear_object (&display->startup_notification);
@@ -4110,4 +4151,276 @@ meta_display_get_tile_mode_str (MetaTileMode mode)
       default:
         return "(unknown)          ";
       }
+}
+
+/* =====================================================================
+ * --foreign-wm (PoC-1): EWMH view of the windows marco manages
+ * Why: Cinnamon's shell asks MetaDisplay for its windows. In foreign-wm
+ * mode there are no MetaWindows and muffin is not the WM - the shell gets
+ * MetaForeignWindow proxies read from EWMH properties instead, and every
+ * action goes out as an EWMH/ICCCM client message to marco. Nothing here
+ * changes X state behind marco's back.
+ * ===================================================================== */
+
+static gboolean
+foreign_read_window_list (MetaX11Display *x11_display,
+                          Atom            atom,
+                          guint32       **ids_out,
+                          int            *n_out)
+{
+  Display *xdisplay = meta_x11_display_get_xdisplay (x11_display);
+  Window xroot = meta_x11_display_get_xroot (x11_display);
+  Atom actual_type = None;
+  int actual_format = 0;
+  unsigned long n_items = 0, bytes_after = 0;
+  unsigned char *data = NULL;
+  unsigned long i;
+  guint32 *ids = NULL;
+
+  *ids_out = NULL;
+  *n_out = 0;
+
+  if (XGetWindowProperty (xdisplay, xroot, atom, 0, 4096, False, XA_WINDOW,
+                          &actual_type, &actual_format, &n_items, &bytes_after,
+                          &data) != Success || data == NULL)
+    return FALSE;
+
+  if (actual_format == 32 && n_items > 0)
+    {
+      /* why: format-32 X properties come back as arrays of long (64 bit
+       * here), not of Window/XID (32 bit). */
+      unsigned long *longs = (unsigned long *) data;
+
+      ids = g_new (guint32, n_items);
+      for (i = 0; i < n_items; i++)
+        ids[i] = (guint32) longs[i];
+
+      *ids_out = ids;
+      *n_out = (int) n_items;
+    }
+
+  XFree (data);
+  return TRUE;
+}
+
+static MetaForeignWindow *
+foreign_find_window (MetaDisplay *display,
+                     guint32      xwindow)
+{
+  GList *l;
+
+  for (l = display->foreign_windows; l != NULL; l = l->next)
+    {
+      MetaForeignWindow *fw = l->data;
+
+      if (meta_foreign_window_get_xwindow (fw) == xwindow)
+        return fw;
+    }
+
+  return NULL;
+}
+
+void
+meta_display_foreign_sync_windows (MetaDisplay *display)
+{
+  MetaX11Display *x11_display = display->x11_display;
+  guint32 *ids = NULL;
+  int n_ids = 0, i;
+  GList *new_list = NULL;
+  GList *old_l, *new_l;
+  gboolean changed;
+
+  if (x11_display == NULL)
+    return;
+
+  if (!foreign_read_window_list (x11_display,
+                                 x11_display->atom__NET_CLIENT_LIST_STACKING,
+                                 &ids, &n_ids))
+    {
+      if (!foreign_read_window_list (x11_display,
+                                     x11_display->atom__NET_CLIENT_LIST,
+                                     &ids, &n_ids))
+        return;
+    }
+
+  for (i = 0; i < n_ids; i++)
+    {
+      MetaForeignWindow *fw = foreign_find_window (display, ids[i]);
+
+      if (fw != NULL)
+        g_object_ref (fw);
+      else
+        fw = meta_foreign_window_new (ids[i]);
+
+      new_list = g_list_append (new_list, fw);
+    }
+  g_free (ids);
+
+  /* compare by identity and order - restacking is a change too */
+  old_l = display->foreign_windows;
+  new_l = new_list;
+  while (old_l != NULL && new_l != NULL && old_l->data == new_l->data)
+    {
+      old_l = old_l->next;
+      new_l = new_l->next;
+    }
+  changed = (old_l != NULL || new_l != NULL);
+
+  if (changed)
+    {
+      g_list_free_full (display->foreign_windows, g_object_unref);
+      display->foreign_windows = new_list;
+      g_signal_emit (display, display_signals[FOREIGN_WINDOWS_CHANGED], 0);
+    }
+  else
+    {
+      g_list_free_full (new_list, g_object_unref);
+    }
+}
+
+void
+meta_display_foreign_sync_active (MetaDisplay *display)
+{
+  MetaX11Display *x11_display = display->x11_display;
+  Window xwindow = None;
+  MetaForeignWindow *fw = NULL;
+
+  if (x11_display == NULL)
+    return;
+
+  if (meta_prop_get_window (x11_display, x11_display->xroot,
+                            x11_display->atom__NET_ACTIVE_WINDOW,
+                            &xwindow) &&
+      xwindow != None)
+    fw = foreign_find_window (display, (guint32) xwindow);
+
+  if (fw != display->foreign_active_window)
+    {
+      g_clear_object (&display->foreign_active_window);
+
+      if (fw != NULL)
+        display->foreign_active_window = g_object_ref (fw);
+
+      g_signal_emit (display,
+                     display_signals[FOREIGN_ACTIVE_WINDOW_CHANGED], 0);
+    }
+}
+
+void
+meta_display_foreign_sync_workspaces (MetaDisplay *display)
+{
+  MetaX11Display *x11_display = display->x11_display;
+  guint32 val = 0;
+  int new_current = display->foreign_current_workspace;
+  int new_n = display->foreign_n_workspaces;
+  gboolean current_changed;
+
+  if (x11_display == NULL)
+    return;
+
+  if (meta_prop_get_cardinal (x11_display, x11_display->xroot,
+                              x11_display->atom__NET_CURRENT_DESKTOP, &val))
+    new_current = (int) val;
+
+  if (meta_prop_get_cardinal (x11_display, x11_display->xroot,
+                              x11_display->atom__NET_NUMBER_OF_DESKTOPS, &val))
+    new_n = (int) val;
+
+  if (new_n < 1)
+    new_n = 1;
+
+  current_changed = (new_current != display->foreign_current_workspace);
+  display->foreign_current_workspace = new_current;
+  display->foreign_n_workspaces = new_n;
+
+  if (current_changed)
+    g_signal_emit (display,
+                   display_signals[FOREIGN_CURRENT_WORKSPACE_CHANGED], 0);
+}
+
+void
+meta_display_foreign_sync (MetaDisplay *display)
+{
+  meta_display_foreign_sync_workspaces (display);
+  meta_display_foreign_sync_windows (display);
+  meta_display_foreign_sync_active (display);
+}
+
+void
+meta_display_foreign_handle_property (MetaDisplay *display,
+                                      Window       xwindow,
+                                      Atom         atom)
+{
+  MetaX11Display *x11_display = display->x11_display;
+
+  if (x11_display == NULL || !meta_is_foreign_wm ())
+    return;
+
+  if (xwindow == x11_display->xroot)
+    {
+      if (atom == x11_display->atom__NET_CLIENT_LIST ||
+          atom == x11_display->atom__NET_CLIENT_LIST_STACKING)
+        meta_display_foreign_sync_windows (display);
+      else if (atom == x11_display->atom__NET_ACTIVE_WINDOW)
+        meta_display_foreign_sync_active (display);
+      else if (atom == x11_display->atom__NET_CURRENT_DESKTOP ||
+               atom == x11_display->atom__NET_NUMBER_OF_DESKTOPS)
+        meta_display_foreign_sync_workspaces (display);
+    }
+  else
+    {
+      MetaForeignWindow *fw = foreign_find_window (display, (guint32) xwindow);
+
+      if (fw != NULL)
+        meta_foreign_window_refresh (fw);
+    }
+}
+
+void
+meta_display_foreign_handle_destroy (MetaDisplay *display,
+                                     Window       xwindow)
+{
+  MetaForeignWindow *fw;
+
+  if (display->x11_display == NULL || !meta_is_foreign_wm ())
+    return;
+
+  fw = foreign_find_window (display, (guint32) xwindow);
+  if (fw == NULL)
+    return;
+
+  if (display->foreign_active_window == fw)
+    {
+      g_clear_object (&display->foreign_active_window);
+      g_signal_emit (display,
+                     display_signals[FOREIGN_ACTIVE_WINDOW_CHANGED], 0);
+    }
+
+  display->foreign_windows = g_list_remove (display->foreign_windows, fw);
+  g_object_unref (fw);
+  g_signal_emit (display, display_signals[FOREIGN_WINDOWS_CHANGED], 0);
+}
+
+GList *
+meta_display_get_foreign_windows (MetaDisplay *display)
+{
+  return g_list_copy (display->foreign_windows);
+}
+
+MetaForeignWindow *
+meta_display_get_foreign_active_window (MetaDisplay *display)
+{
+  return display->foreign_active_window;
+}
+
+int
+meta_display_get_foreign_current_workspace (MetaDisplay *display)
+{
+  return display->foreign_current_workspace;
+}
+
+int
+meta_display_get_foreign_n_workspaces (MetaDisplay *display)
+{
+  return display->foreign_n_workspaces;
 }
