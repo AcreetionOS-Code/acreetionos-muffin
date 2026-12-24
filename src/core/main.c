@@ -46,6 +46,7 @@
 #include "config.h"
 
 #include "meta/main.h"
+#include "clutter/x11/clutter-x11.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -600,6 +601,20 @@ meta_init (void)
     meta_set_is_wayland_compositor (TRUE);
 #endif
 
+  if (opt_foreign_wm)
+    {
+      /* why: --replace and --foreign-wm contradict each other: one takes the
+       * WM slot from the current WM, the other leaves it alone. */
+      if (opt_replace_wm)
+        meta_warning ("--foreign-wm ignores --replace; the running window manager stays\n");
+      meta_set_is_foreign_wm (TRUE);
+
+      /* why: in foreign mode the stage is a transparent overlay above marco's
+       * desktop, so the Clutter X11 onscreen needs an ARGB visual - with the
+       * default opaque visual the stage covers every window marco draws. */
+      clutter_x11_set_use_argb_visual (TRUE);
+    }
+
   if (g_get_home_dir ())
     if (chdir (g_get_home_dir ()) < 0)
       meta_warning ("Could not change to home directory %s.\n",
@@ -622,15 +637,6 @@ meta_init (void)
 
   if (opt_replace_wm)
     meta_set_replace_current_wm (TRUE);
-
-  if (opt_foreign_wm)
-    {
-      /* why: --replace and --foreign-wm contradict each other: one takes the
-       * WM slot from the current WM, the other leaves it alone. */
-      if (opt_replace_wm)
-        meta_warning ("--foreign-wm ignores --replace; the running window manager stays\n");
-      meta_set_is_foreign_wm (TRUE);
-    }
 
   if (opt_save_file && opt_client_id)
     meta_fatal ("Can't specify both SM save file and SM client id\n");

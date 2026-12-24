@@ -251,6 +251,12 @@ meta_compositor_x11_unmanage (MetaCompositor *compositor)
   Display *xdisplay = x11_display->xdisplay;
   Window xroot = x11_display->xroot;
 
+  /* why: --foreign-wm never redirected the subwindows (marco did); calling
+   * XCompositeUnredirectSubwindows here on shutdown would turn marco's
+   * compositing off underneath it. */
+  if (meta_is_foreign_wm ())
+    return;
+
   /*
    * This is the most important part of cleanup - we have to do this before
    * giving up the window manager selection or the next window manager won't be
